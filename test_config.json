@@ -7,19 +7,19 @@
   "gdeb_build_config": "GD ARM MCU Debug",
 
   "ide_paths": {
-    "keil": "D:/MDK/UV4/UV4.exe",
-    "iar":  "D:/software/IAR/common/bin/IarBuild.exe",
-    "gdeb": "D:/software/GD32EmbeddedBuilder_1.5.3.31964/GD32EmbeddedBuilder/GD32EmbeddedBuilder.exe",
+    "keil": "${KEIL_PATH}",
+    "iar":  "${IAR_PATH}",
+    "gdeb": "${GDEB_PATH}",
     "_cmake_comment": "cmake 留空则从 PATH 查找；gcc_bin 为 arm-none-eabi-gcc(>=12) 的 bin 目录，留空用 PATH；ninja 需在 PATH 中",
-    "cmake": "",
-    "gcc_bin": "D:/software/drivers/arm-gnu-toolchain-13.2.Rel1/arm-gnu-toolchain-13.2.Rel1-mingw-w64-i686-arm-none-eabi/bin"
+    "cmake": "${CMAKE_PATH}",
+    "gcc_bin": "${GCC_BIN}"
   },
 
   "_build_ide_comment": "空=全部IDE；可填 keil / iar / gdeb / cmake 或空格分隔组合",
   "build_ide": "",
 
   "_pyocd_comment": "下载使用 pyocd + CMSIS pack。pyocd_pack 可填 .pack 文件、含 .pack 的目录或其列表；pyocd_target 为默认 pyocd 目标名（boards_config 中的 device 优先），可用 'python -m pyocd list --targets --pack <pack>' 查询",
-  "pyocd_pack": "C:/Users/yuanshuo.chen/Desktop/boards/gd32/gd32h77x_78x/GD32H77x_78x_AddOn_V1.0.0/GD32H77x_78x_AddOn_V1.0.0/GD32H77x_78x_AddOn_V1.0.0/GigaDevice.GD32H77x_78x_DFP.1.0.0.pack",
+  "pyocd_pack": "${PYOCD_PACK}",
   "pyocd_target": "",
   "pyocd_probe_uid": "",
   "pyocd_frequency": "",
@@ -27,7 +27,7 @@
   "pyocd_erase": "sector",
 
   "_serial_comment": "默认串口号；也可在运行时用 -v SERIAL_PORT:COMxx 覆盖，无需修改此文件",
-  "serial_port": "COM5",
+  "serial_port": "${SERIAL_PORT}",
   "serial_baudrate": 115200,
 
   "_timeouts_comment": "所有超时单位为秒",

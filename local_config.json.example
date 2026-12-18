@@ -1,0 +1,9 @@
+{
+  "KEIL_PATH": "D:/Keil_v5/UV4/UV4.exe",
+  "IAR_PATH": "",
+  "GDEB_PATH": "",
+  "CMAKE_PATH": "",
+  "GCC_BIN": "",
+  "PYOCD_PACK": "D:/packs/GigaDevice.GD32xxx_DFP.pack",
+  "SERIAL_PORT": "COM3"
+}

@@ -33,6 +33,9 @@ if str(_HERE) not in sys.path:
 
 import gd32_builder
 
+LOCAL_CONFIG_NAME = "local_config.json"
+_VAR_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
 
 @library(scope="SUITE")
 class GD32TestLib:
@@ -58,9 +61,57 @@ class GD32TestLib:
         if not path.exists():
             raise FileNotFoundError(f"Config file not found: {config_path}")
         with open(path, encoding="utf-8") as fh:
-            self._config = json.load(fh)
+            cfg = json.load(fh)
+        local_vars = self._load_local_vars(path.parent)
+        missing: set = set()
+        self._config = self._expand_vars(cfg, local_vars, missing)
+        if missing:
+            raise KeyError(
+                f"test_config.json 引用了 {LOCAL_CONFIG_NAME} 中未定义的变量: "
+                f"{sorted(missing)}；请参照 {LOCAL_CONFIG_NAME}.example 补全。"
+            )
         logger.info(f"Loaded test config: {config_path}")
         return self._config
+
+    @staticmethod
+    def _load_local_vars(config_dir: Path) -> dict:
+        """Read the git-ignored per-machine variable file next to the config."""
+        local = config_dir / LOCAL_CONFIG_NAME
+        if not local.exists():
+            logger.warn(f"未找到 {local}，${{VAR}} 占位符将无法解析")
+            return {}
+        with open(local, encoding="utf-8") as fh:
+            return {k: v for k, v in json.load(fh).items() if not k.startswith("_")}
+
+    @classmethod
+    def _expand_vars(cls, node, local_vars: dict, missing: set):
+        """Replace ``${NAME}`` placeholders with values from *local_vars*.
+
+        A string that is exactly one placeholder keeps the variable's own type
+        (e.g. a list of pack paths); otherwise the value is substituted inline.
+        """
+        if isinstance(node, dict):
+            return {k: cls._expand_vars(v, local_vars, missing) for k, v in node.items()}
+        if isinstance(node, list):
+            return [cls._expand_vars(v, local_vars, missing) for v in node]
+        if not isinstance(node, str):
+            return node
+        whole = _VAR_PATTERN.fullmatch(node)
+        if whole:
+            name = whole.group(1)
+            if name not in local_vars:
+                missing.add(name)
+                return node
+            return local_vars[name]
+
+        def _sub(m):
+            name = m.group(1)
+            if name not in local_vars:
+                missing.add(name)
+                return m.group(0)
+            return str(local_vars[name])
+
+        return _VAR_PATTERN.sub(_sub, node)
 
     @keyword("Get Config Value")
     def get_config_value(self, key: str, default=None):
