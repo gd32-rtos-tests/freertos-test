@@ -9,7 +9,7 @@
 1. [硬件 & 软件前提](#1-硬件--软件前提)
 2. [目录结构说明](#2-目录结构说明)
 3. [环境安装](#3-环境安装)
-4. [配置文件 test_config.json](#4-配置文件-test_configjson)
+4. [配置文件](#4-配置文件)
 5. [运行测试](#5-运行测试)
 6. [测试报告](#6-测试报告)
 7. [框架架构说明](#7-框架架构说明)
@@ -56,7 +56,9 @@
 │   ├── gd32_freertos_test.robot      # Robot 测试套件（主入口）
 │   ├── GD32TestLib.py                # Robot keyword 库
 │   ├── gd32_builder.py               # 编译引擎（Keil/IAR/GDEB/CMake）
-│   ├── test_config.json              # 本地配置（路径/串口/超时，需修改）
+│   ├── test_config.json              # 通用配置（超时/板型等，已提交；路径用 ${VAR} 引用本地变量）
+│   ├── local_config.json             # 本机路径变量（不提交，需自行创建）
+│   ├── local_config.json.example     # local_config.json 模板
 │   └── README.md                     # 本文档
 │
 └── test_output/                      # 自动创建；所有产物输出到此
@@ -112,9 +114,52 @@ pyserial 3.5
 
 ---
 
-## 4. 配置文件 test_config.json
+## 4. 配置文件
 
-首次使用**必须**修改以下字段：
+配置分两个文件：
+
+| 文件 | 是否提交 | 内容 |
+|---|---|---|
+| `test_config.json` | 是 | 通用配置；本机相关的值写成 `${变量名}` 占位符 |
+| `local_config.json` | **否**（已在 `.gitignore`） | 本机路径变量：IDE、编译器、pack、串口 |
+
+加载时框架读取与 `test_config.json` 同目录的 `local_config.json`，把 `${变量名}` 替换为其中的值。`git pull` 不会覆盖 `local_config.json`，拉取后可直接使用。
+
+### 4.1 创建 local_config.json
+
+首次使用把模板复制一份，再改成本机路径（正斜杠 `/`）：
+
+```powershell
+Copy-Item local_config.json.example local_config.json
+```
+
+```json
+{
+  "KEIL_PATH": "D:/Program Files/Keil_v5_35/UV4/UV4.exe",
+  "IAR_PATH": "D:/Program Files (x86)/IAR Systems/Embedded Workbench 8.2/common/bin/IarBuild.exe",
+  "GDEB_PATH": "D:/Program Files/gd32_ide/GD32EB_v1.9.0.39454_Alpha/GD32EmbeddedBuilderc.exe",
+  "CMAKE_PATH": "",
+  "GCC_BIN": "",
+  "PYOCD_PACK": "D:/software/packs/GigaDevice.GD32xxx_DFP.pack",
+  "SERIAL_PORT": "COM3"
+}
+```
+
+| 变量 | 对应 test_config.json 字段 | 说明 |
+|---|---|---|
+| `KEIL_PATH` / `IAR_PATH` / `GDEB_PATH` | `ide_paths.keil/iar/gdeb` | 本机 IDE 路径；不使用的 IDE 留空，框架会自动跳过 |
+| `CMAKE_PATH` | `ide_paths.cmake` | 留空则从 PATH 查找 |
+| `GCC_BIN` | `ide_paths.gcc_bin` | arm-none-eabi-gcc 的 bin 目录（需 ≥ 12，否则链接选项 `--no-warn-rwx-segments` 报错），留空用 PATH；ninja 需在 PATH 中 |
+| `PYOCD_PACK` | `pyocd_pack` | CMSIS Device Family Pack（.pack）路径；可填含 `.pack` 的目录，或路径列表 `["a.pack", "b.pack"]` |
+| `SERIAL_PORT` | `serial_port` | 评估板串口号 |
+
+> `test_config.json` 引用了 `local_config.json` 中未定义的变量时会报错并列出缺失项。
+> 新增本机相关配置：在 `local_config.json` 加变量，并在 `test_config.json` 用 `${变量名}` 引用。
+> 烧录通过 `python -m pyocd load --pack ... -t <device>` 完成，新型号只需更新 pack 并填写 `boards_config` 中对应的 `device`。
+> 串口号查看：设备管理器 → 端口（COM 和 LPT），或运行 `python -m serial.tools.list_ports -v`。
+> **也可不改串口变量，在运行命令中用 `-v SERIAL_PORT:COMxx` 临时指定**，命令行优先级更高（见第 5 节）。
+
+### 4.2 test_config.json 中的通用字段
 
 ```json
 {
@@ -124,33 +169,13 @@ pyserial 3.5
 > 若目录结构不同，改为绝对路径，使用正斜杠 `/`，例如 `"D:/myproject/GD32_FreeRTOS"`。
 
 ```json
-  "ide_paths": {
-    "keil": "D:/Program Files/Keil_v5_35/UV4/UV4.exe",
-    "iar":  "D:/Program Files (x86)/IAR Systems/Embedded Workbench 8.2/common/bin/IarIdePm.exe",
-    "gdeb": "D:/Program Files/gd32_ide/GD32EB_v1.9.0.39454_Alpha/GD32EmbeddedBuilderc.exe",
-    "cmake": "",
-    "gcc_bin": ""
-  },
-```
-
-> `cmake` 留空则从 PATH 查找；`gcc_bin` 为 arm-none-eabi-gcc 的 bin 目录（需 ≥ 12，否则链接选项 `--no-warn-rwx-segments` 报错），留空则用 PATH；ninja 需在 PATH 中。
-> 修改为本机安装路径。不使用的 IDE 路径**留空**即可（框架会自动跳过）。
-
-```json
-  "pyocd_pack": "D:/software/packs/GigaDevice.GD32xxx_DFP.pack",
-```
-> 修改为本机 CMSIS Device Family Pack（.pack）路径；也可填含 `.pack` 文件的目录，或路径列表 `["a.pack", "b.pack"]`。
-> 烧录通过 `python -m pyocd load --pack ... -t <device>` 完成，新型号只需更新 pack 并填写 `boards_config` 中对应的 `device`。
-
-```json
-  "serial_port": "COM3",
+  "ide_paths": { "keil": "${KEIL_PATH}", "iar": "${IAR_PATH}", "gdeb": "${GDEB_PATH}",
+                 "cmake": "${CMAKE_PATH}", "gcc_bin": "${GCC_BIN}" },
+  "pyocd_pack": "${PYOCD_PACK}",
+  "serial_port": "${SERIAL_PORT}",
   "serial_baudrate": 115200,
 ```
-> 填写评估板实际串口号。在设备管理器 → 端口（COM 和 LPT）中查看，或用以下命令列出所有串口：
-> ```powershell
-> python -m serial.tools.list_ports -v
-> ```
-> **也可不修改此文件，在运行命令中用 `-v SERIAL_PORT:COMxx` 临时指定**，命令行参数优先级更高（见第 5 节）。
+> 以上路径、串口均来自 `local_config.json`，一般无需改动此文件。
 
 ### 其他可选字段
 
@@ -178,7 +203,7 @@ pyserial 3.5
 > 所有命令均在 `gd32_freertos_test/` 目录下执行。
 > 报告自动保存到 `../test_output/reports/<指定名>/`，不覆盖历史记录。
 >
-> **串口号优先级：** 命令行 `-v SERIAL_PORT:COMxx` > `test_config.json` 中的 `serial_port`。
+> **串口号优先级：** 命令行 `-v SERIAL_PORT:COMxx` > `local_config.json` 中的 `SERIAL_PORT`。
 > 不确定串口号时，先运行 `python -m serial.tools.list_ports -v` 查看当前系统可用串口。
 
 ### 5.1 编译 + 测试（模式 A）
@@ -303,7 +328,7 @@ gd32_freertos_test.robot
         │ Library
         ▼
 GD32TestLib.py  (Robot keyword 库)
-   ├── Load Test Config          读取 test_config.json
+   ├── Load Test Config          读取 test_config.json（并用 local_config.json 解析 ${VAR}）
    ├── Open/Close Serial Port    pyserial 后台线程读串口
    ├── Wait For Serial String    等待关键串口消息
    ├── Download Firmware         调用 pyocd + pack 烧录

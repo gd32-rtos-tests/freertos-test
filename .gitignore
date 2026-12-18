@@ -1,5 +1,8 @@
 __pycache__/
 *.pyc
+
+# 本机路径配置，不提交
+local_config.json
 *.7z
 *.zip
 
