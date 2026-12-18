@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+*.7z
+*.zip
+
+# Robot Framework 输出
+output.xml
+log.html
+report.html
+robot_report/
+
+# 测试产物
+test_output/
+_eb_workspace/
+*.log
