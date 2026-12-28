@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -252,107 +253,105 @@ def _build_keil(
 ) -> BuildResult:
     if not info["has_keil"]:
         return BuildResult(False, "", "No Keil project in this series")
-    if not keil_exe.exists():
+    if not keil_exe.is_file():
         return BuildResult(False, "", f"UV4.exe not found: {keil_exe}")
-
     opt = KEIL_OPT_LEVELS.get(opt_label)
     if opt is None:
         return BuildResult(False, "", f"Unknown Keil opt level: '{opt_label}'")
 
-    proj_path = info["keil_proj"]
-    mdk_dir   = proj_path.parent
-    series    = info["series"]
-
-    # ── Patch project file (save original bytes for restore) ──────
+    proj_path = Path(info["keil_proj"]).resolve()
+    mdk_dir = proj_path.parent
+    series = info["series"]
     original_bytes = proj_path.read_bytes()
-    content = original_bytes.decode("utf-8")
-    content = re.sub(r"(<Optim>)\d+(</Optim>)", rf"\g<1>{opt['Optim']}\g<2>", content)
-    content = re.sub(r"(<oTime>)\d+(</oTime>)",  rf"\g<1>{opt['oTime']}\g<2>",  content)
-    proj_path.write_text(content, encoding="utf-8")
-
-    log_parts = [f"[Keil] {series} | {opt_label}"]
-    log_file  = mdk_dir / f"_build_{opt_label}.log"
     try:
-        # -build <proj> : command-line build (no GUI)
-        # -j0           : use all CPU cores
-        # -o <log>      : write build log to file
-        cmd = [str(keil_exe), "-build", str(proj_path), "-j0", "-o", str(log_file)]
-        log_parts.append(f"CMD: {' '.join(cmd)}")
+        root = ET.fromstring(original_bytes)
+        targets = root.findall("./Targets/Target")
+        if len(targets) != 1:
+            return BuildResult(False, "", f"Keil project has {len(targets)} targets; expected exactly one: {proj_path}")
+        target = targets[0]
+        target_name = (target.findtext("TargetName") or "").strip()
+        common = target.find("./TargetOption/TargetCommonOption")
+        if not target_name or common is None:
+            return BuildResult(False, "", f"Missing Keil target name or common options: {proj_path}")
+        output_dir_value = (common.findtext("OutputDirectory") or "").strip()
+        output_name = (common.findtext("OutputName") or "").strip()
+        hex_enabled = (common.findtext("CreateHexFile") or "").strip() == "1"
+        if not output_dir_value or not output_name or re.search(r"[\\/<>:\"|?*]", output_name):
+            return BuildResult(False, "", "Invalid or missing Keil OutputDirectory/OutputName")
+        if any(char in output_dir_value for char in ("$", "%", "*", "?")):
+            return BuildResult(False, "", f"Unsupported Keil output directory expression: {output_dir_value}")
+        output_dir = Path(output_dir_value.replace("\\", os.sep)).expanduser()
+        if not output_dir.is_absolute():
+            output_dir = mdk_dir / output_dir
+        output_dir = output_dir.resolve()
+        expected = output_dir / f"{output_name}.{'hex' if hex_enabled else 'axf'}"
+        content = original_bytes.decode("utf-8")
+    except (ET.ParseError, UnicodeDecodeError, OSError) as exc:
+        return BuildResult(False, "", f"Cannot read Keil project {proj_path}: {exc}")
 
-        if dry_run:
-            log_parts.append("[dry-run]")
-            return BuildResult(True, "", "\n".join(log_parts))
+    content = re.sub(r"(<Optim>)\d+(</Optim>)", rf"\g<1>{opt['Optim']}\g<2>", content)
+    content = re.sub(r"(<oTime>)\d+(</oTime>)", rf"\g<1>{opt['oTime']}\g<2>", content)
+    log_parts = [f"[Keil] {series} | {opt_label}", f"Target: {target_name}", f"Expected artifact: {expected}"]
+    if dry_run:
+        log_parts.append("[dry-run] No project files modified and no build executed")
+        return BuildResult(True, "", "\n".join(log_parts))
 
-        result = subprocess.run(
-            cmd, timeout=timeout,
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-        )
-        # Keil rc: 0=no errors, 1=warnings (both = success), >=2 = errors
-        if log_file.exists():
-            log_parts.append(log_file.read_text(encoding="utf-8", errors="replace")[-3000:])
-        if result.stdout:
-            log_parts.append(result.stdout[-2000:])
-        if result.stderr:
-            log_parts.append(result.stderr[-1000:])
+    try:
+        # 单独的日志文件避免覆盖工程目录中的用户文件。
+        with tempfile.TemporaryDirectory(prefix="gd32_keil_log_") as tmp:
+            log_file = Path(tmp) / "build.log"
+            cmd = [str(keil_exe.resolve()), "-r", str(proj_path), "-t", target_name, "-j0", "-o", str(log_file)]
+            log_parts.append(f"CMD: {' '.join(cmd)}")
+            # 记录旧产物元数据；不删除用户文件。强制重建必须更新预期文件。
+            before = expected.stat() if expected.is_file() else None
+            before_state = (before.st_mtime_ns, before.st_size, before.st_ctime_ns) if before else None
+            try:
+                proj_path.write_text(content, encoding="utf-8")
+                result = subprocess.run(cmd, timeout=timeout, capture_output=True, text=True, encoding="utf-8", errors="replace")
+            finally:
+                proj_path.write_bytes(original_bytes)
+            if log_file.exists():
+                log_parts.append(log_file.read_text(encoding="utf-8", errors="replace")[-6000:])
+            if result.stdout:
+                log_parts.append(result.stdout[-2000:])
+            if result.stderr:
+                log_parts.append(result.stderr[-2000:])
+            if result.returncode not in (0, 1):
+                return BuildResult(False, "", f"Keil build failed (rc={result.returncode})\n" + "\n".join(log_parts))
+            if not expected.is_file():
+                return BuildResult(False, "", f"Keil returned rc={result.returncode}, but expected artifact is missing: {expected}\n" + "\n".join(log_parts))
+            after = expected.stat()
+            after_state = (after.st_mtime_ns, after.st_size, after.st_ctime_ns)
+            if not after.st_size or (before_state is not None and after_state == before_state):
+                return BuildResult(False, "", f"Keil returned rc={result.returncode}, but artifact was not updated or is empty: {expected}\n" + "\n".join(log_parts))
 
-        build_ok = result.returncode in (0, 1)
-
-        # Find output hex — search common Keil output dirs (output/, Objects/) then root
-        output_dir = mdk_dir / "output"
-        hex_files  = list(output_dir.glob("*.hex")) if output_dir.exists() else []
-        if not hex_files:
-            hex_files = list(mdk_dir.glob("*.hex"))
-        if not hex_files:
-            hex_files = list(mdk_dir.rglob("*.hex"))  # covers Objects/, Listings/, etc.
-
-        # No hex found — try axf → hex via fromelf (Keil project may not have HEX output enabled)
-        if build_ok and not hex_files:
-            axf_files = list(output_dir.glob("*.axf")) if output_dir.exists() else []
-            if not axf_files:
-                axf_files = list(mdk_dir.glob("*.axf"))
-            if not axf_files:
-                axf_files = list(mdk_dir.rglob("*.axf"))  # covers Objects/, etc.
-            if axf_files:
-                keil_root = keil_exe.parent.parent  # UV4/ -> Keil_vX/
-                fromelf_candidates = [
-                    keil_root / "ARM" / "ARMCLANG" / "bin" / "fromelf.exe",
-                    keil_root / "ARM" / "ARMCC"    / "bin" / "fromelf.exe",
-                ]
-                fromelf = next((f for f in fromelf_candidates if f.exists()), None)
-                if fromelf:
-                    dst_axf = hex_out_dir / f"{series}_Keil_{opt_label}.hex"
-                    conv = subprocess.run(
-                        [str(fromelf), "--i32", str(axf_files[0]), "--output", str(dst_axf)],
-                        capture_output=True, text=True,
-                        encoding="utf-8", errors="replace", timeout=60,
-                    )
-                    log_parts.append(
-                        f"fromelf axf->hex rc={conv.returncode}: {axf_files[0].name} -> {dst_axf.name}"
-                    )
-                    if conv.returncode == 0 and dst_axf.exists():
-                        return BuildResult(True, str(dst_axf), "\n".join(log_parts))
-                    if conv.stderr:
-                        log_parts.append(conv.stderr[-500:])
+            dst = (hex_out_dir / f"{series}_Keil_{opt_label}.hex").resolve()
+            # Generate into a separate file so a failed conversion cannot be used as a valid result.
+            with tempfile.TemporaryDirectory(prefix="gd32_keil_hex_", dir=str(dst.parent)) as hex_tmp:
+                generated = Path(hex_tmp) / "output.hex"
+                if hex_enabled:
+                    shutil.copy2(expected, generated)
                 else:
-                    log_parts.append("[WARN] fromelf.exe not found; cannot convert axf to hex")
-
-        if build_ok and hex_files:
-            dst = hex_out_dir / f"{series}_Keil_{opt_label}.hex"
-            shutil.copy2(hex_files[0], dst)
-            log_parts.append(f"-> {dst.name}")
+                    keil_root = keil_exe.resolve().parent.parent
+                    fromelf_candidates = [keil_root / "ARM" / "ARMCLANG" / "bin" / "fromelf.exe", keil_root / "ARM" / "ARMCC" / "bin" / "fromelf.exe"]
+                    fromelf = next((f for f in fromelf_candidates if f.is_file()), None)
+                    if not fromelf:
+                        return BuildResult(False, "", f"fromelf.exe not found for {expected}\n" + "\n".join(log_parts))
+                    conv = subprocess.run([str(fromelf), "--i32", str(expected), "--output", str(generated)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+                    log_parts.append(f"fromelf rc={conv.returncode}: {expected} -> {dst}")
+                    if conv.stdout:
+                        log_parts.append(conv.stdout[-2000:])
+                    if conv.stderr:
+                        log_parts.append(conv.stderr[-2000:])
+                    if conv.returncode != 0 or not generated.is_file() or not generated.stat().st_size:
+                        return BuildResult(False, "", "AXF to HEX conversion failed\n" + "\n".join(log_parts))
+                os.replace(generated, dst)
+            log_parts.append(f"-> {dst}")
             return BuildResult(True, str(dst), "\n".join(log_parts))
-        else:
-            return BuildResult(
-                False, "",
-                f"Keil build failed (rc={result.returncode})\n"
-                + "\n".join(log_parts),
-            )
-
     except subprocess.TimeoutExpired:
-        return BuildResult(False, "", f"Keil build timed out ({timeout}s)")
-    finally:
-        proj_path.write_bytes(original_bytes)
-        _clean_keil(mdk_dir)
+        return BuildResult(False, "", f"Keil build or conversion timed out\n" + "\n".join(log_parts))
+    except OSError as exc:
+        return BuildResult(False, "", f"Keil build or file operation failed: {exc}\n" + "\n".join(log_parts))
 
 
 def _clean_keil(mdk_dir: Path):
@@ -607,6 +606,18 @@ def _build_gdeb(
         r'[^/\n]*value=")-O\S*',
         rf"\g<1>{opt['flag']}", content,
     )
+    if opt_label in ("Og", "Ofast"):
+        def add_other_flag(match):
+            value = match.group(2).rstrip()
+            return match.group(1) + (value + " " if value else "") + opt["flag"] + match.group(3)
+
+        content, changed = re.subn(
+            r'(superClass="com\.gigadevice\.mbs\.arm\.option\.optimization\.other"[^>]*?\bvalue=")([^"]*)(")',
+            add_other_flag, content,
+        )
+        if changed == 0:
+            shutil.rmtree(tmp_ws, ignore_errors=True)
+            return BuildResult(False, "", f"GDEB {opt_label}: Other optimization flags field not found; no build performed")
     cproject_path.write_text(content, encoding="utf-8")
 
     log_parts = [f"[GDEB] {series} | {opt_label}"]
@@ -665,6 +676,23 @@ def _build_gdeb(
                 log_parts.append(result.stdout[-3000:])
             if result.stderr:
                 log_parts.append(result.stderr[-1000:])
+
+        if opt_label in ("Og", "Ofast"):
+            output = result.stdout or ""
+            commands = [line for line in output.splitlines()
+                        if re.search(r'(?:^|[\\/\s"])arm-none-eabi-gcc(?:\.exe)?(?:["\s]|$)', line, re.IGNORECASE)
+                        and re.search(r'\.c(?:"|\s|$)', line, re.IGNORECASE)
+                        and re.search(r'(?:^|\s)-c(?:\s|$)', line)]
+            expected = opt["flag"]
+            invalid = []
+            for line in commands:
+                flags = re.findall(r'(?<!\S)-O(?:0|1|2|3|s|g|fast|z)(?!\S)', line)
+                if not flags or flags[-1] != expected or re.search(r'(?:^|\s)@(?:"[^"]+"|\S+)', line):
+                    invalid.append(line)
+            if result.returncode != 0 or not commands or invalid:
+                detail = invalid[0] if invalid else "No verifiable C compiler commands" if not commands else "Build returned nonzero"
+                return BuildResult(False, "", "\n".join(log_parts) + f"\nGDEB {opt_label}: optimization not verified (rc={result.returncode}): {detail}")
+            log_parts.append(f"[GDEB] verified {len(commands)} C compiler commands: final optimization flag {expected}")
 
         build_out = gdeb_dir / build_config
         out_dirs = [
